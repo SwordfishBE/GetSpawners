@@ -29,7 +29,7 @@ public class ClothConfigNoticeClientTest implements FabricClientGameTest {
             var screen = client.gui.screen();
             var button = screen.children().stream().filter(Button.class::isInstance).map(Button.class::cast)
                     .findFirst().orElseThrow(() -> new AssertionError("Alert must provide a return button"));
-            button.onPress(new net.minecraft.client.input.KeyEvent(257, 0, 0));
+            button.onPress(new net.minecraft.client.input.KeyEvent(257, 0, 0, false));
             if (client.gui.screen() != parent) {
                 throw new AssertionError("Closing the alert must return to the parent screen");
             }

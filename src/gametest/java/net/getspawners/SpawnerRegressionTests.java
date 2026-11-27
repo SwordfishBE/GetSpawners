@@ -1,5 +1,10 @@
 package net.getspawners;
 
+import net.fabricmc.fabric.api.permission.v1.PermissionContext;
+import net.fabricmc.fabric.api.permission.v1.PermissionEvents;
+import net.fabricmc.fabric.api.permission.v1.PermissionNode;
+import net.minecraft.server.permissions.PermissionSet;
+import net.minecraft.server.permissions.Permissions;
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
 import net.fabricmc.fabric.api.event.player.UseBlockCallback;
@@ -164,7 +169,10 @@ public class SpawnerRegressionTests {
         int tested = 0;
         for (var item : net.minecraft.core.registries.BuiltInRegistries.ITEM) {
             if (item instanceof net.minecraft.world.item.SpawnEggItem) {
-                var type = net.minecraft.world.item.SpawnEggItem.getType(new ItemStack(item));
+                var egg = new ItemStack(item);
+                var type = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.stream()
+                        .filter(candidate -> net.minecraft.world.item.SpawnEggItem.spawnsEntity(egg, candidate))
+                        .findFirst().orElseThrow();
                 var id = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(type);
                 helper.assertTrue(registry.resolve(id.toString()).filter(found -> found == type).isPresent(),
                         "Spawn egg type must be available in commands: " + id);
@@ -199,10 +207,10 @@ public class SpawnerRegressionTests {
     public void minecraftVersionBounds(GameTestHelper helper) throws Exception {
         var metadata = net.fabricmc.loader.api.FabricLoader.getInstance().getModContainer(GetSpawnersMod.MOD_ID).orElseThrow().getMetadata();
         var dependency = metadata.getDependencies().stream().filter(dep -> dep.getModId().equals("minecraft")).findFirst().orElseThrow();
-        for (String id : new String[]{"26.4-snapshot-6", "26.4-snapshot-7", "26.4-snapshot-10", "26.4-pre-1", "26.4-rc-1", "26.4"}) {
+        for (String id : new String[]{"26.4-snapshot-8", "26.4-snapshot-10", "26.4-pre-1", "26.4-rc-1", "26.4"}) {
             helper.assertTrue(dependency.matches(normalizeMinecraftVersion(id)), "Supported Minecraft version rejected: " + id);
         }
-        for (String id : new String[]{"26.3", "26.4-snapshot-1", "26.4-snapshot-5", "26.4.1-pre-1", "26.4.1", "26.5-snapshot-1", "26.5", "27.1"}) {
+        for (String id : new String[]{"26.3", "26.4-snapshot-1", "26.4-snapshot-6", "26.4-snapshot-7", "26.4.1-pre-1", "26.4.1", "26.5-snapshot-1", "26.5", "27.1"}) {
             helper.assertFalse(dependency.matches(normalizeMinecraftVersion(id)), "Unsupported Minecraft version accepted: " + id);
         }
         helper.succeed();
@@ -217,7 +225,7 @@ public class SpawnerRegressionTests {
     public void updateCheckerUsesRawSnapshotId(GameTestHelper helper) throws Exception {
         var method = ModrinthUpdateChecker.class.getDeclaredMethod("currentMinecraftVersion");
         method.setAccessible(true);
-        helper.assertTrue("26.4-snapshot-6".equals(method.invoke(null)), "Modrinth requires the raw Minecraft snapshot ID");
+        helper.assertTrue("26.4-pre-2".equals(method.invoke(null)), "Modrinth requires the raw Minecraft pre-release ID");
         helper.succeed();
     }
 
@@ -226,7 +234,6 @@ public class SpawnerRegressionTests {
         var original = GetSpawnersMod.loadConfigForEditing();
         var edited = original.copy();
         var player = connectedPlayer(helper);
-        var dispatcher = helper.getLevel().getServer().getCommands().getDispatcher();
         player.setItemInHand(InteractionHand.MAIN_HAND, SpawnerItemUtil.createSpawnerItem(EntityTypes.ZOMBIE, 16));
         try {
             edited.useLuckPerms = false;
@@ -236,7 +243,7 @@ public class SpawnerRegressionTests {
                     "Non-OP players must not have access when the config toggle is disabled");
             edited.allowEveryoneSetCommand = true;
             GetSpawnersMod.applyEditedConfig(edited);
-            int result = dispatcher.execute("gs set minecraft:skeleton", player.createCommandSourceStack());
+            int result = runCommand(player.createCommandSourceStack(), "gs set minecraft:skeleton");
             helper.assertTrue(result == 1, "Namespaced type must parse and execute");
             helper.assertTrue(SpawnerItemUtil.isSpawnerItemOfType(player.getMainHandItem(), EntityTypes.SKELETON)
                     && player.getMainHandItem().getCount() == 16, "Command must change the full held stack");
@@ -245,6 +252,98 @@ public class SpawnerRegressionTests {
             helper.assertTrue(PermissionHelper.canUseCommand(player.createCommandSourceStack(), "getspawners.set", edited, true),
                     "Missing LuckPerms must fall back to the config toggle");
         } finally {
+            GetSpawnersMod.applyEditedConfig(original);
+        }
+        helper.succeed();
+    }
+
+    @GameTest
+    public void restrictedCommandsKeepConfigAndAdminAccess(GameTestHelper helper) {
+        var original = GetSpawnersMod.loadConfigForEditing();
+        var edited = original.copy();
+        var player = connectedPlayer(helper);
+        var source = player.createCommandSourceStack().withPermission(permission -> permission == Permissions.COMMANDS_ENTITY_SELECTORS);
+        var admin = source.withPermission(permission -> permission == Permissions.COMMANDS_ADMIN
+                || permission == Permissions.COMMANDS_ENTITY_SELECTORS);
+        player.setItemInHand(InteractionHand.MAIN_HAND, SpawnerItemUtil.createSpawnerItem(EntityTypes.ZOMBIE, 1));
+        String[] commands = {"types", "reload", "give @s minecraft:skeleton 2", "set minecraft:skeleton"};
+        try {
+            edited.useLuckPerms = false;
+            edited.allowEveryoneGiveCommand = false;
+            edited.allowEveryoneSetCommand = false;
+            edited.allowEveryoneTypesCommand = false;
+            GetSpawnersMod.applyEditedConfig(edited);
+            for (String command : commands) {
+                helper.assertTrue(runCommand(source, "gs " + command) == 0, "Restricted command must deny a non-admin: " + command);
+            }
+            helper.assertTrue(typeSuggestions(player).isEmpty(), "Denied set command must not disclose mob suggestions");
+            helper.assertTrue(SpawnerItemUtil.isSpawnerItemOfType(player.getMainHandItem(), EntityTypes.ZOMBIE)
+                    && player.getInventory().countItem(Items.SPAWNER) == 1, "Denied commands must not change the inventory");
+            for (String command : commands) {
+                helper.assertTrue(runCommand(admin, "getspawners " + command) == 1, "Admin must be able to run: " + command);
+            }
+            helper.assertTrue(player.getInventory().countItem(Items.SPAWNER) == 3, "Authorized give must deliver exactly two spawners");
+            helper.assertTrue(runCommand(admin, "gs give @s minecraft:skeleton 65") == 0, "Give amount must remain limited to 64");
+            edited.allowEveryoneGiveCommand = true;
+            edited.allowEveryoneSetCommand = true;
+            edited.allowEveryoneTypesCommand = true;
+            GetSpawnersMod.applyEditedConfig(edited);
+            for (String command : commands) {
+                helper.assertTrue(runCommand(source, "gs " + command) == (command.equals("reload") ? 0 : 1),
+                        "Config toggles must grant only the corresponding commands: " + command);
+            }
+            helper.assertTrue(typeSuggestions(player).contains("frostbite"), "Allowed set must suggest Frostbite for a matching prefix");
+        } finally {
+            GetSpawnersMod.applyEditedConfig(original);
+        }
+        helper.succeed();
+    }
+
+    @GameTest
+    public void fabricPermissionProviderKeepsExistingNodes(GameTestHelper helper) throws Exception {
+        var original = GetSpawnersMod.loadConfigForEditing();
+        var edited = original.copy();
+        var player = connectedPlayer(helper);
+        var source = player.createCommandSourceStack().withPermission(PermissionSet.NO_PERMISSIONS);
+        var admin = source.withPermission(permission -> permission == Permissions.COMMANDS_ADMIN);
+        var decision = new java.util.concurrent.atomic.AtomicReference<Boolean>();
+        var uuid = player.getUUID();
+        PermissionEvents.ON_REQUEST.register(new PermissionEvents.OnRequest() {
+            @Override
+            public <T> T handlePermissionRequest(PermissionContext context, PermissionNode<T> node) {
+                Boolean value = decision.get();
+                if (!uuid.equals(context.uuid()) || value == null) return null;
+                return switch (node.key().toString()) {
+                    case "getspawners:set", "getspawners:mine", "getspawners:nosilk" -> node.cast(value);
+                    default -> null;
+                };
+            }
+        });
+        try {
+            edited.useLuckPerms = true;
+            edited.allowEveryoneSetCommand = true;
+            edited.noSilkTouchSpawners = true;
+            GetSpawnersMod.applyEditedConfig(edited);
+            // Simulate an installed provider without requiring an incompatible LuckPerms JAR.
+            var active = PermissionHelper.class.getDeclaredField("luckPermsActive");
+            active.setAccessible(true);
+            active.setBoolean(null, true);
+            player.setItemInHand(InteractionHand.MAIN_HAND, SpawnerItemUtil.createSpawnerItem(EntityTypes.ZOMBIE, 1));
+            String command = "gs set minecraft:skeleton";
+            helper.assertTrue(runCommand(source, command) == 0, "Undefined permission must deny non-admin despite config toggle");
+            helper.assertTrue(runCommand(admin, command) == 1, "Undefined command permission must retain admin fallback");
+            helper.assertFalse(PermissionHelper.canMineSpawner(player, true), "Undefined mine permission must deny");
+            helper.assertFalse(PermissionHelper.canBypassSilk(player, edited), "Undefined nosilk permission must deny despite config toggle");
+            decision.set(true);
+            helper.assertTrue(runCommand(source, command) == 1, "Provider grant for getspawners:set must permit the command");
+            helper.assertTrue(PermissionHelper.canMineSpawner(player, true), "Provider grant for getspawners:mine must allow mining");
+            helper.assertTrue(PermissionHelper.canBypassSilk(player, edited), "Provider grant for getspawners:nosilk must bypass Silk Touch");
+            decision.set(false);
+            helper.assertTrue(runCommand(admin, command) == 0, "Explicit denial must override admin fallback");
+            helper.assertFalse(PermissionHelper.canMineSpawner(player, true), "Explicit mine denial must deny");
+            helper.assertFalse(PermissionHelper.canBypassSilk(player, edited), "Explicit nosilk denial must deny");
+        } finally {
+            decision.set(null);
             GetSpawnersMod.applyEditedConfig(original);
         }
         helper.succeed();
@@ -287,6 +386,20 @@ public class SpawnerRegressionTests {
         ItemStack tool = new ItemStack(Items.DIAMOND_PICKAXE);
         tool.enchant(helper.getLevel().registryAccess().lookupOrThrow(Registries.ENCHANTMENT).getOrThrow(Enchantments.SILK_TOUCH), 1);
         return tool;
+    }
+
+    private static java.util.List<String> typeSuggestions(ServerPlayer player) {
+        var context = new net.minecraft.commands.ServerPlayerSuggestionContext(player);
+        return player.level().getServer().getCommands().suggestionBox().parse("gs set fro", context)
+                .computeSuggestions().join().getList().stream().map(com.mojang.brigadier.suggestion.Suggestion::getText).toList();
+    }
+
+    private static int runCommand(net.minecraft.commands.CommandSourceStack source, String command) {
+        int[] result = {0};
+        source.getServer().getCommands().performPrefixedCommand(source.withCallback((success, value) -> {
+            if (success) result[0] = value;
+        }), command);
+        return result[0];
     }
 
     private static ServerPlayer connectedPlayer(GameTestHelper helper) {

@@ -1,6 +1,5 @@
 package net.getspawners;
 
-import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.suggestion.Suggestions;
 import com.mojang.brigadier.suggestion.SuggestionsBuilder;
@@ -17,6 +16,9 @@ import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.EntityArgument;
 import net.minecraft.commands.arguments.IdentifierArgument;
+import net.minecraft.commands.arguments.IntegerArgument;
+import net.minecraft.commands.suggestions.SuggestionProviders;
+import net.minecraft.commands.suggestions.SuggestionContext;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
@@ -135,23 +137,21 @@ public class GetSpawnersMod implements ModInitializer {
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> {
             var root = literal("getspawners")
                     .then(literal("types")
-                            .requires(source -> PermissionHelper.canUseCommand(source, "getspawners.types", config, config.allowEveryoneTypesCommand))
                             .executes(GetSpawnersMod::executeTypes))
                     .then(literal("reload")
-                            .requires(source -> PermissionHelper.canUseCommand(source, "getspawners.reload", config, false))
                             .executes(GetSpawnersMod::executeReload))
                     .then(literal("give")
-                            .requires(source -> PermissionHelper.canUseCommand(source, "getspawners.give", config, config.allowEveryoneGiveCommand))
                             .then(argument("player", EntityArgument.player())
                                     .then(argument("type", IdentifierArgument.id())
-                                            .suggests(GetSpawnersMod::suggestTypes)
+                                            .suggests(SuggestionProviders.serverOnly((server, context, builder) ->
+                                                    suggestTypes(context.getSource(), builder, "give", config.allowEveryoneGiveCommand)))
                                             .executes(context -> executeGive(context, 1))
-                                            .then(argument("amount", IntegerArgumentType.integer(1, 64))
-                                                    .executes(context -> executeGive(context, IntegerArgumentType.getInteger(context, "amount")))))))
+                                            .then(argument("amount", IntegerArgument.integer(1, 64))
+                                                    .executes(context -> executeGive(context, IntegerArgument.getInteger(context, "amount")))))))
                     .then(literal("set")
-                            .requires(source -> PermissionHelper.canUseCommand(source, "getspawners.set", config, config.allowEveryoneSetCommand))
                             .then(argument("type", IdentifierArgument.id())
-                                    .suggests(GetSpawnersMod::suggestTypes)
+                                    .suggests(SuggestionProviders.serverOnly((server, context, builder) ->
+                                            suggestTypes(context.getSource(), builder, "set", config.allowEveryoneSetCommand)))
                                     .executes(GetSpawnersMod::executeSet)));
 
             var rootNode = dispatcher.register(root);
@@ -160,12 +160,18 @@ public class GetSpawnersMod implements ModInitializer {
     }
 
     private static int executeTypes(CommandContext<CommandSourceStack> context) {
+        if (!requireCommandAccess(context.getSource(), "types", config.allowEveryoneTypesCommand)) {
+            return 0;
+        }
         List<String> keys = typeRegistry.keys();
         context.getSource().sendSuccess(() -> prefixed("Available types (" + keys.size() + "): " + String.join(", ", keys)), false);
         return 1;
     }
 
     private static int executeReload(CommandContext<CommandSourceStack> context) {
+        if (!requireCommandAccess(context.getSource(), "reload", false)) {
+            return 0;
+        }
         config = GetSpawnersConfig.load();
         typeRegistry = SpawnerTypeRegistry.create();
         PermissionHelper.refreshState(config);
@@ -177,6 +183,9 @@ public class GetSpawnersMod implements ModInitializer {
     }
 
     private static int executeGive(CommandContext<CommandSourceStack> context, int amount) throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+        if (!requireCommandAccess(context.getSource(), "give", config.allowEveryoneGiveCommand)) {
+            return 0;
+        }
         ServerPlayer target = EntityArgument.getPlayer(context, "player");
         String typeInput = IdentifierArgument.getId(context, "type").toString();
 
@@ -199,6 +208,9 @@ public class GetSpawnersMod implements ModInitializer {
     }
 
     private static int executeSet(CommandContext<CommandSourceStack> context) throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+        if (!requireCommandAccess(context.getSource(), "set", config.allowEveryoneSetCommand)) {
+            return 0;
+        }
         ServerPlayer player = context.getSource().getPlayerOrException();
         String typeInput = IdentifierArgument.getId(context, "type").toString();
 
@@ -224,8 +236,22 @@ public class GetSpawnersMod implements ModInitializer {
         return 1;
     }
 
-    private static CompletableFuture<Suggestions> suggestTypes(CommandContext<CommandSourceStack> context, SuggestionsBuilder builder) {
-        return net.minecraft.commands.SharedSuggestionProvider.suggest(typeRegistry.keys(), builder);
+    // Snapshot 8 only serializes native permission predicates in the command tree.
+    private static boolean requireCommandAccess(CommandSourceStack source, String action, boolean allowEveryone) {
+        if (PermissionHelper.canUseCommand(source, MOD_ID + "." + action, config, allowEveryone)) {
+            return true;
+        }
+        source.sendFailure(prefixed("You do not have permission to use /gs " + action + "."));
+        return false;
+    }
+
+    private static CompletableFuture<Suggestions> suggestTypes(SuggestionContext source, SuggestionsBuilder builder,
+                                                                String action, boolean allowEveryone) {
+        if (source.entity() instanceof ServerPlayer player
+                && !PermissionHelper.canUseCommand(player.createCommandSourceStack(), MOD_ID + "." + action, config, allowEveryone)) {
+            return builder.buildFuture();
+        }
+        return SuggestionContext.suggest(typeRegistry.keys(), builder);
     }
 
     private static void registerBreakListeners() {

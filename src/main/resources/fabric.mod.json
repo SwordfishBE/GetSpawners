@@ -29,10 +29,10 @@
   ],
   "depends": {
     "fabricloader": ">=0.20.1",
-    "fabric-permissions-api-v0": "*",
-    "minecraft": ">=26.4-alpha.6 <=26.4",
+    "fabric-permission-api-v1": ">=2.0.0",
+    "minecraft": ">=26.4-alpha.8 <=26.4",
     "java": ">=25",
-    "fabric-api": "*"
+    "fabric-api": ">=0.166.2"
   },
   "suggests": {
     "modmenu": "*",
