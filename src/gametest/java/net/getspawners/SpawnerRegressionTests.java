@@ -225,7 +225,7 @@ public class SpawnerRegressionTests {
     public void updateCheckerUsesRawSnapshotId(GameTestHelper helper) throws Exception {
         var method = ModrinthUpdateChecker.class.getDeclaredMethod("currentMinecraftVersion");
         method.setAccessible(true);
-        helper.assertTrue("26.4-pre-2".equals(method.invoke(null)), "Modrinth requires the raw Minecraft pre-release ID");
+        helper.assertTrue("26.4".equals(method.invoke(null)), "Modrinth requires the raw Minecraft release ID");
         helper.succeed();
     }
 
