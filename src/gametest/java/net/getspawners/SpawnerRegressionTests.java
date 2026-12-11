@@ -207,10 +207,10 @@ public class SpawnerRegressionTests {
     public void minecraftVersionBounds(GameTestHelper helper) throws Exception {
         var metadata = net.fabricmc.loader.api.FabricLoader.getInstance().getModContainer(GetSpawnersMod.MOD_ID).orElseThrow().getMetadata();
         var dependency = metadata.getDependencies().stream().filter(dep -> dep.getModId().equals("minecraft")).findFirst().orElseThrow();
-        for (String id : new String[]{"26.4-snapshot-8", "26.4-snapshot-10", "26.4-pre-1", "26.4-rc-1", "26.4"}) {
+        for (String id : new String[]{"26.4-snapshot-8", "26.4-snapshot-10", "26.4-pre-1", "26.4-rc-1", "26.4", "26.4.1-rc-1", "26.4.1"}) {
             helper.assertTrue(dependency.matches(normalizeMinecraftVersion(id)), "Supported Minecraft version rejected: " + id);
         }
-        for (String id : new String[]{"26.3", "26.4-snapshot-1", "26.4-snapshot-6", "26.4-snapshot-7", "26.4.1-pre-1", "26.4.1", "26.5-snapshot-1", "26.5", "27.1"}) {
+        for (String id : new String[]{"26.3", "26.4-snapshot-1", "26.4-snapshot-6", "26.4-snapshot-7", "26.4.2-pre-1", "26.4.2", "26.5-snapshot-1", "26.5", "27.1"}) {
             helper.assertFalse(dependency.matches(normalizeMinecraftVersion(id)), "Unsupported Minecraft version accepted: " + id);
         }
         helper.succeed();
