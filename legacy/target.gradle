@@ -1,0 +1,67 @@
+def targets = new Properties()
+rootProject.file('legacy/targets.properties').withInputStream { targets.load(it) }
+ext.minecraftTarget = providers.gradleProperty('minecraftTarget').getOrElse(minecraft_version)
+if (!targets.containsKey(minecraftTarget)) {
+    throw new GradleException("Unknown Minecraft target: ${minecraftTarget}. Choose from ${targets.stringPropertyNames().sort()}.")
+}
+ext.targetLibraries = targets.getProperty(minecraftTarget).split(',')
+ext.mappedTarget = minecraftTarget == '1.21.11'
+ext.oldCommands = !minecraftTarget.startsWith('26.4')
+ext.oldPrediction = oldCommands && minecraftTarget != '26.3'
+ext.javaTarget = mappedTarget ? 21 : 25
+def buildFolder = providers.gradleProperty('matrixBaseline').isPresent() ? 'build/matrix-baseline' : 'build'
+layout.buildDirectory.set(layout.projectDirectory.dir("${buildFolder}/${minecraftTarget}"))
+
+// Keep the gameplay implementation shared. Adapt only the changed vanilla signatures.
+if (oldCommands) {
+    def sources = tasks.register('prepareBackportSources', Sync) {
+        into layout.buildDirectory.dir('generated/backport/java')
+        inputs.properties minecraftTarget: minecraftTarget
+        from rootProject.file('core/src/main/java')
+        filesMatching('**/GetSpawnersMod.java') {
+            filter { line ->
+                if (line.contains('import net.minecraft.commands.suggestions.SuggestionProviders;')
+                        || (oldPrediction && line.contains('import net.minecraft.util.Prediction;'))) {
+                    return null
+                }
+                line.replace('net.minecraft.commands.arguments.IntegerArgument', 'com.mojang.brigadier.arguments.IntegerArgumentType')
+                        .replace('IntegerArgument.', 'IntegerArgumentType.')
+                        .replace('net.minecraft.commands.suggestions.SuggestionContext', 'net.minecraft.commands.SharedSuggestionProvider')
+                        .replace('SuggestionContext source', 'CommandSourceStack source')
+                        .replace('SuggestionContext.suggest', 'SharedSuggestionProvider.suggest')
+                        .replace('SuggestionProviders.serverOnly((server, context, builder) ->', '(context, builder) ->')
+                        .replace('config.allowEveryoneGiveCommand)))', 'config.allowEveryoneGiveCommand))')
+                        .replace('config.allowEveryoneSetCommand)))', 'config.allowEveryoneSetCommand))')
+                        .replace('source.entity() instanceof ServerPlayer player', 'source.getEntity() instanceof ServerPlayer player')
+                        .replace('Prediction.SERVER_ONLY', oldPrediction ? 'false' : 'Prediction.SERVER_ONLY')
+            }
+        }
+        filesMatching('**/SpawnerBlockMixin.java') {
+            filter { it.replace('ZLnet/minecraft/world/entity/Entity;)V', 'Z)V') }
+        }
+        if (mappedTarget) {
+            filesMatching('**/BlockDropResourcesMixin.java') {
+                filter { line ->
+                    if (line.contains('import net.minecraft.world.item.ItemInstance;')) {
+                        return null
+                    }
+                    line.replace('ItemInstance', 'ItemStack')
+                            .replace(' || !(tool instanceof ItemStack itemStack)', '')
+                            .replace('player, itemStack', 'player, tool')
+                }
+            }
+        }
+    }
+    sourceSets.main.java.srcDir sources
+} else {
+    sourceSets.main.java.srcDir rootProject.file('core/src/main/java')
+}
+
+sourceSets.main.resources.srcDir rootProject.file('core/src/main/resources')
+tasks.named('processResources') {
+    if (mappedTarget) {
+        filesMatching('getspawners.mixins.json') {
+            filter { it.replace('JAVA_25', 'JAVA_21') }
+        }
+    }
+}

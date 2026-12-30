@@ -1,0 +1,132 @@
+plugins {
+    id 'net.neoforged.moddev' version "${moddev_version}"
+}
+
+apply from: rootProject.file('legacy/target.gradle')
+def neoVersion = targetLibraries[3]
+def clothVersion = targetLibraries[4]
+def supportsGameTests = true
+
+version = mod_version
+group = maven_group
+
+base {
+    archivesName = "${archives_base_name}-neoforge-${minecraftTarget}"
+}
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(javaTarget)
+    withSourcesJar()
+}
+
+sourceSets.main.java.srcDirs rootProject.file('core/src/cloth/java'), rootProject.file('core/src/luckperms/java')
+if (minecraftTarget in ['1.21.11', '26.1', '26.1.1']) {
+    def platformSources = tasks.register('prepareBackportPlatform', Sync) {
+        into layout.buildDirectory.dir('generated/backport/platform')
+        from('src/main/java')
+        filter { it.replace('import net.neoforged.neoforge.event.level.block.BreakBlockEvent;',
+                'import net.neoforged.neoforge.event.level.BlockEvent;')
+                .replace('(BreakBlockEvent event)', '(BlockEvent.BreakEvent event)') }
+    }
+    sourceSets.main.java.setSrcDirs([])
+    sourceSets.main.java.srcDir tasks.named('prepareBackportSources')
+    sourceSets.main.java.srcDir platformSources
+    sourceSets.main.java.srcDirs rootProject.file('core/src/cloth/java'), rootProject.file('core/src/luckperms/java')
+}
+
+repositories {
+    mavenCentral()
+    maven { url = 'https://maven.shedaniel.me/' }
+}
+
+dependencies {
+    compileOnly 'net.luckperms:api:5.4'
+    compileOnly "me.shedaniel.cloth:cloth-config-neoforge:${clothVersion}"
+}
+
+if (supportsGameTests) {
+    sourceSets {
+        gameTest {
+            java.srcDir rootProject.file('core/src/gametest/java')
+            compileClasspath += main.output + main.compileClasspath
+            runtimeClasspath += main.output + main.runtimeClasspath
+        }
+    }
+    dependencies {
+        gameTestCompileOnly 'net.luckperms:api:5.4'
+    }
+    if (oldPrediction) {
+        apply from: rootProject.file('legacy/gametest.gradle')
+        sourceSets.gameTest.java.setSrcDirs([])
+        sourceSets.gameTest.java.srcDir legacyGameTestSources('prepareNeoForgeTestBackport', file('src/gameTest/java'))
+    }
+}
+
+neoForge {
+    version = neoVersion
+    mods {
+        getspawners { sourceSet sourceSets.main }
+        if (supportsGameTests) {
+            getspawners_test { sourceSet sourceSets.gameTest }
+        }
+    }
+    runs {
+        client {
+            client()
+            loadedMods = [mods.getspawners]
+        }
+        server {
+            server()
+            loadedMods = [mods.getspawners]
+            gameDirectory = layout.buildDirectory.dir('run').get().asFile
+            programArgument '--nogui'
+        }
+        if (supportsGameTests) {
+            gameTestServer {
+                type = 'gameTestServer'
+                sourceSet = sourceSets.gameTest
+                loadedMods = [mods.getspawners, mods.getspawners_test]
+                def live = providers.gradleProperty('luckPermsJar').isPresent()
+                gameDirectory = layout.buildDirectory.dir(live ? 'run-gametest-luckperms' : 'run-gametest').get().asFile
+                if (live) {
+                    environment 'GETSPAWNERS_LUCKPERMS_TEST', 'true'
+                }
+                systemProperty 'getspawners.testStructures', layout.buildDirectory.dir('test-structures').get().asFile.absolutePath
+            }
+        }
+    }
+}
+
+if (supportsGameTests) {
+    def structures = tasks.register('prepareTestStructures', Sync) {
+        from rootProject.file('core/src/gametest/resources/data/getspawners-test/gametest/structure')
+        into layout.buildDirectory.dir(mappedTarget ? 'test-structures' : 'test-structures/data/getspawners_test/structure')
+    }
+    def luckPermsMod = providers.gradleProperty('luckPermsJar').map { jar -> files(jar) }
+    def prepareLuckPerms = tasks.register('prepareLuckPermsTestMod', Sync) {
+        from luckPermsMod
+        into layout.buildDirectory.dir('run-gametest-luckperms/mods')
+    }
+    tasks.named('runGameTestServer') {
+        dependsOn structures
+        if (luckPermsMod.isPresent()) dependsOn prepareLuckPerms
+    }
+}
+
+ext.clothMinimum = clothVersion
+apply from: rootProject.file('legacy/cloth.gradle')
+
+processResources {
+    def gameRange = oldCommands ? "[${minecraftTarget}]" : '[26.4,26.4.1]'
+    inputs.properties version: project.version, gameRange: gameRange, neoVersion: neoVersion
+    filesMatching('META-INF/neoforge.mods.toml') {
+        expand version: project.version, gameRange: gameRange, neoVersion: neoVersion
+    }
+    filesMatching('getspawners.mixins.json') {
+        filter { line -> line.contains('"SpawnerBlockMixin"') ? null : line.replace('"BlockInvoker",', '"BlockInvoker"') }
+    }
+}
+
+jar {
+    from(rootProject.file('LICENSE'))
+}

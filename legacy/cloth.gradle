@@ -1,0 +1,6 @@
+tasks.named('processResources') {
+    inputs.property 'clothMinimum', clothMinimum
+    filesMatching('getspawners-cloth.properties') {
+        expand clothMinimum: clothMinimum
+    }
+}

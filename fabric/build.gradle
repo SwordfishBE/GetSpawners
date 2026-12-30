@@ -1,0 +1,205 @@
+plugins {
+    id 'net.fabricmc.fabric-loom' version "${loom_version}" apply false
+    id 'net.fabricmc.fabric-loom-remap' version "${loom_version}" apply false
+    id 'maven-publish'
+}
+
+apply plugin: providers.gradleProperty('minecraftTarget').getOrElse(minecraft_version) == '1.21.11' ?
+        'net.fabricmc.fabric-loom-remap' : 'net.fabricmc.fabric-loom'
+apply from: rootProject.file('legacy/target.gradle')
+
+def (apiVersion, menuVersion, clothVersion) = targetLibraries
+def fabricLoaderVersion = targetLibraries[5]
+def modDependency = mappedTarget ? 'modImplementation' : 'implementation'
+def optionalDependency = mappedTarget ? 'modCompileOnly' : 'compileOnly'
+
+version = project.mod_version
+group = project.maven_group
+
+base {
+    archivesName = "${project.archives_base_name}-fabric-${minecraftTarget}"
+}
+
+loom {
+    splitEnvironmentSourceSets()
+
+    mods {
+        getspawners {
+            sourceSet sourceSets.main
+            sourceSet sourceSets.client
+        }
+    }
+}
+
+repositories {
+    maven { url = 'https://maven.terraformersmc.com/releases/' }
+    maven { url = 'https://maven.shedaniel.me/' }
+    mavenCentral()
+}
+
+sourceSets.client.java.srcDir rootProject.file('core/src/cloth/java')
+
+if (oldCommands) {
+    def platformSources = tasks.register('prepareBackportPlatform', Sync) {
+        into layout.buildDirectory.dir('generated/backport/platform')
+        from('src/main/java')
+        filter { line ->
+            if (line.contains('import net.fabricmc.fabric.api.permission.v1.PermissionContextOwner;')
+                    || line.contains('import net.minecraft.resources.Identifier;')
+                    || line.contains('Identifier id =')) {
+                return null
+            }
+            line.replace('((PermissionContextOwner) player).checkPermission(id, fallback)',
+                    'LuckPermsIntegration.check(player, permission, fallback)')
+        }
+    }
+    sourceSets.main.java.setSrcDirs([])
+    sourceSets.main.java.srcDir tasks.named('prepareBackportSources')
+    sourceSets.main.java.srcDir platformSources
+}
+sourceSets.main.java.srcDir rootProject.file('core/src/luckperms/java')
+
+fabricApi {
+    configureTests {
+        createSourceSet = true
+        modId = 'getspawners-test'
+        enableGameTests = true
+        enableClientGameTests = !oldCommands && project.hasProperty('clientTests')
+    }
+}
+loom.runs.configureEach {
+    if (name.toLowerCase(Locale.ROOT).contains('gametest')) {
+        def suffix = providers.gradleProperty('luckPermsJar').isPresent() ? '-luckperms' : ''
+        runDir "build/${minecraftTarget}/run-${name}${suffix}"
+    }
+}
+if (oldPrediction) {
+    apply from: rootProject.file('legacy/gametest.gradle')
+    sourceSets.gametest.java.srcDir legacyGameTestSources('prepareBeaconBackport')
+} else {
+    sourceSets.gametest.java.srcDir rootProject.file('core/src/gametest/java')
+}
+sourceSets.gametest.resources.srcDir rootProject.file('core/src/gametest/resources')
+if (oldCommands || providers.gradleProperty('luckPermsJar').isPresent()) {
+    sourceSets.gametest.java.exclude '**/SpawnerRegressionTests.java', '**/OptimizationCompatibilityTests.java',
+            '**/CompatibilityTickProbe.java', '**/CompatibilityEntityMixin.java'
+    tasks.named('processGametestResources') {
+        exclude 'getspawners-test.mixins.json'
+        filesMatching('fabric.mod.json') {
+            filter { line ->
+                if (line.contains('"mixins"')) return null
+                line.replace('"net.getspawners.SpawnerRegressionTests", ', '')
+                    .replace(', "net.getspawners.OptimizationCompatibilityTests"', '')
+            }
+        }
+    }
+}
+
+dependencies {
+    gametestCompileOnly 'net.luckperms:api:5.4'
+    if (providers.gradleProperty('luckPermsJar').isPresent()) {
+        add(mappedTarget ? 'modLocalRuntime' : 'localRuntime', files(providers.gradleProperty('luckPermsJar').get()))
+        if (mappedTarget && providers.gradleProperty('luckPermsLegacyApiJar').isPresent()) {
+            modLocalRuntime files(providers.gradleProperty('luckPermsLegacyApiJar').get())
+        }
+    }
+    // Optional local optimization mod for compatibility tests; never bundled in the release JAR.
+    if (providers.gradleProperty('compatModJar').isPresent()) {
+        localRuntime files(providers.gradleProperty('compatModJar').get())
+    }
+    minecraft "com.mojang:minecraft:${minecraftTarget}"
+    if (mappedTarget) {
+        mappings loom.officialMojangMappings()
+    }
+    add(modDependency, "net.fabricmc:fabric-loader:${providers.gradleProperty('fabricLoaderOverride').getOrElse(fabricLoaderVersion)}")
+    add(modDependency, "net.fabricmc.fabric-api:fabric-api:${apiVersion}")
+    add(optionalDependency, "com.terraformersmc:modmenu:${menuVersion}") { transitive = false }
+    compileOnly 'net.luckperms:api:5.4'
+
+    add(optionalDependency, "me.shedaniel.cloth:cloth-config-fabric:${clothVersion}") {
+        exclude group: "net.fabricmc.fabric-api"
+    }
+    if (!oldCommands && !project.hasProperty('withoutCloth')) {
+        def runtimeCloth = project.hasProperty('clientTests') ? '26.3.159' : clothVersion
+        localRuntime("me.shedaniel.cloth:cloth-config-fabric:${runtimeCloth}") {
+            exclude group: "net.fabricmc.fabric-api"
+        }
+    }
+}
+if (providers.gradleProperty('luckPermsJar').isPresent()) {
+    tasks.named('runGameTest') {
+        environment 'GETSPAWNERS_LUCKPERMS_TEST', 'true'
+    }
+}
+
+if (!oldCommands && project.hasProperty('clientTests')) {
+    sourceSets.gametest.java.srcDir('src/clientTest/java')
+    sourceSets.gametest.compileClasspath += sourceSets.client.output
+    sourceSets.gametest.compileClasspath += sourceSets.client.compileClasspath
+    sourceSets.gametest.runtimeClasspath += sourceSets.client.output
+    sourceSets.gametest.runtimeClasspath += sourceSets.client.runtimeClasspath
+}
+
+tasks.matching { it.name == 'processGametestResources' }.configureEach {
+    inputs.property('clientTests', project.hasProperty('clientTests'))
+    if (!oldCommands && project.hasProperty('clientTests')) {
+        doLast {
+            def metadataFile = new File(destinationDir, 'fabric.mod.json')
+            def metadata = new groovy.json.JsonSlurper().parse(metadataFile)
+            metadata.environment = '*'
+            metadata.entrypoints['fabric-client-gametest'] = ['net.getspawners.ClothConfigNoticeClientTest']
+            metadataFile.text = groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(metadata))
+        }
+    }
+}
+
+processResources {
+    inputs.properties version: project.version, minecraftTarget: minecraftTarget, apiVersion: apiVersion,
+            javaTarget: javaTarget, fabricLoaderVersion: fabricLoaderVersion
+
+    filesMatching("fabric.mod.json") {
+        filter { line ->
+            if (oldCommands && line.contains('"fabric-permission-api-v1"')) {
+                return null
+            }
+            line.replace('>=26.4-alpha.8 <=26.4.1', oldCommands ? minecraftTarget : '>=26.4-alpha.8 <=26.4.1')
+                    .replace('>=0.166.2', ">=${apiVersion}")
+                    .replace('>=0.20.1', ">=${fabricLoaderVersion}")
+                    .replace('>=25', ">=${javaTarget}")
+        }
+        expand version: project.version
+    }
+}
+
+ext.clothMinimum = clothVersion
+apply from: rootProject.file('legacy/cloth.gradle')
+
+tasks.withType(JavaCompile).configureEach {
+    it.options.release = javaTarget
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(javaTarget)
+    }
+    sourceCompatibility = JavaVersion.toVersion(javaTarget)
+    targetCompatibility = JavaVersion.toVersion(javaTarget)
+    withSourcesJar()
+}
+
+jar {
+    inputs.property "archivesName", project.base.archivesName
+
+    from(rootProject.file("LICENSE")) {
+        rename { "${it}_${inputs.properties.archivesName}" }
+    }
+}
+
+publishing {
+    publications {
+        create("mavenJava", MavenPublication) {
+            artifactId = project.archives_base_name
+            from components.java
+        }
+    }
+}

@@ -1,0 +1,16 @@
+ext.legacyGameTestSources = { String taskName, Object testSources = null ->
+    tasks.register(taskName, Sync) {
+        into layout.buildDirectory.dir("generated/${taskName}")
+        from rootProject.file('core/src/gametest/java')
+        if (testSources != null) {
+            from testSources
+        }
+        inputs.property 'minecraftTarget', minecraftTarget
+        filter { line ->
+            line.replace('environment, Level.OVERWORLD,', 'environment,')
+                    .replace('false, 1, 1, true, 2)', mappedTarget ? 'false, 1, 1, true)' : 'false, 1, 1, true, 2)')
+                    .replace('StructureUtils.testStructuresSourceDir', mappedTarget ?
+                            'StructureUtils.testStructuresDir' : 'StructureUtils.testStructuresSourceDir')
+        }
+    }
+}

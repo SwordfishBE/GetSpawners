@@ -1,0 +1,173 @@
+package net.getspawners;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import net.minecraft.SharedConstants;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+public final class ModrinthUpdateChecker {
+    private static final String PROJECT_ID = "L330h09U";
+    private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(10);
+    private static final AtomicBoolean CHECK_STARTED = new AtomicBoolean(false);
+
+    private ModrinthUpdateChecker() {
+    }
+
+    public static void checkOnceAsync() {
+        if (!CHECK_STARTED.compareAndSet(false, true)) {
+            return;
+        }
+
+        Thread thread = new Thread(ModrinthUpdateChecker::checkForUpdate, "getspawners-modrinth-update-check");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    private static void checkForUpdate() {
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create("https://api.modrinth.com/v2/project/" + PROJECT_ID + "/version"))
+                .timeout(REQUEST_TIMEOUT)
+                .header("Accept", "application/json")
+                .header("User-Agent", GetSpawnersMod.MOD_NAME + "/" + currentVersion())
+                .GET()
+                .build();
+
+        try (HttpClient client = HttpClient.newBuilder().connectTimeout(REQUEST_TIMEOUT).build()) {
+            HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                GetSpawnersMod.LOGGER.debug("{}Update check returned HTTP {}.", GetSpawnersMod.LOG_PREFIX, response.statusCode());
+                return;
+            }
+
+            Optional<VersionCandidate> latestVersion = extractLatestVersion(response.body(), currentMinecraftVersion());
+            if (latestVersion.isEmpty()) {
+                GetSpawnersMod.LOGGER.debug("{}Update check returned no usable versions.", GetSpawnersMod.LOG_PREFIX);
+                return;
+            }
+
+            String currentVersion = currentVersion();
+            String newestVersion = latestVersion.get().versionNumber();
+            if (isNewerVersion(newestVersion, currentVersion)) {
+                GetSpawnersMod.LOGGER.info("{}New version available: {} (current: {})",
+                        GetSpawnersMod.LOG_PREFIX, newestVersion, currentVersion);
+            }
+        } catch (IOException | InterruptedException | RuntimeException e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            GetSpawnersMod.LOGGER.debug("{}Update check failed.", GetSpawnersMod.LOG_PREFIX, e);
+        }
+    }
+
+    private static Optional<VersionCandidate> extractLatestVersion(String responseBody, String minecraftVersion) {
+        JsonElement root = JsonParser.parseString(responseBody);
+        if (!root.isJsonArray()) {
+            return Optional.empty();
+        }
+
+        JsonArray versions = root.getAsJsonArray();
+        VersionCandidate newestCompatible = null;
+
+        for (JsonElement versionElement : versions) {
+            if (!versionElement.isJsonObject()) {
+                continue;
+            }
+
+            JsonObject versionObject = versionElement.getAsJsonObject();
+            String versionNumber = getString(versionObject, "version_number");
+            Instant publishedAt = getPublishedAt(versionObject);
+            if (!isValidVersionNumber(versionNumber) || publishedAt == null) {
+                continue;
+            }
+
+            String versionType = getString(versionObject, "version_type");
+            if (!"release".equalsIgnoreCase(versionType)) {
+                continue;
+            }
+
+            VersionCandidate candidate = new VersionCandidate(versionNumber, publishedAt);
+            if (jsonArrayContains(versionObject, "loaders", Platform.loader())
+                    && jsonArrayContains(versionObject, "game_versions", minecraftVersion)
+                    && isNewerCandidate(candidate, newestCompatible)) {
+                newestCompatible = candidate;
+            }
+        }
+
+        return Optional.ofNullable(newestCompatible);
+    }
+
+    private static String getString(JsonObject object, String key) {
+        JsonElement value = object.get(key);
+        if (value == null || !value.isJsonPrimitive()) {
+            return null;
+        }
+
+        return value.getAsString();
+    }
+
+    private static boolean jsonArrayContains(JsonObject object, String key, String expectedValue) {
+        JsonElement value = object.get(key);
+        if (value == null || !value.isJsonArray()) {
+            return false;
+        }
+
+        for (JsonElement element : value.getAsJsonArray()) {
+            if (element != null && element.isJsonPrimitive() && expectedValue.equalsIgnoreCase(element.getAsString())) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static Instant getPublishedAt(JsonObject object) {
+        String publishedAt = getString(object, "date_published");
+        if (publishedAt == null || publishedAt.isBlank()) {
+            return null;
+        }
+
+        try {
+            return Instant.parse(publishedAt);
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private static boolean isValidVersionNumber(String versionNumber) {
+        if (versionNumber == null || versionNumber.isBlank()) {
+            return false;
+        }
+
+        return Platform.compareVersions(versionNumber, versionNumber) == 0;
+    }
+
+    private static boolean isNewerCandidate(VersionCandidate candidate, VersionCandidate currentBest) {
+        return currentBest == null || candidate.publishedAt().isAfter(currentBest.publishedAt());
+    }
+
+    private static String currentVersion() {
+        return GetSpawnersMod.MOD_VERSION;
+    }
+
+    private static String currentMinecraftVersion() {
+        return SharedConstants.getCurrentVersion().id();
+    }
+
+    private static boolean isNewerVersion(String candidate, String current) {
+        return Platform.compareVersions(candidate, current) > 0;
+    }
+
+    private record VersionCandidate(String versionNumber, Instant publishedAt) {
+    }
+}
